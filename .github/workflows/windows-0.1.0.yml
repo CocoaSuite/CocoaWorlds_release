@@ -1,0 +1,45 @@
+name: Assemble Windows 0.1.0
+on:
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  assemble:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    env:
+      GH_TOKEN: ${{ github.token }}
+      REPO: CocoaSuite/CocoaWorlds_release
+      FULL: CocoaWorlds-0.1.0-win-x64-overhaul.zip
+    steps:
+      - name: Fetch verified runtime and editor
+        run: |
+          gh api "repos/$REPO/releases/502800751" --jq .draft | grep -x true
+          gh api "repos/$REPO/releases/assets/966647239" -H 'Accept: application/octet-stream' > editor.zip
+          curl -fsSL --retry 3 https://github.com/electron/electron/releases/download/v45.2.1/electron-v45.2.1-win32-x64.zip -o runtime.zip
+          echo '7c342aee45d5b4ccafe5dfe9037028796b082735a576e21e2b4e2d8422ebb727  runtime.zip' | sha256sum -c
+          echo 'afbedcb16b45068a39d8389580c8269c3a380b723a7928e8365f42dfefb25d35  editor.zip' | sha256sum -c
+      - name: Compare every file against the tested local build and archive
+        shell: python
+        run: |
+          import hashlib, os, zipfile, pathlib
+          root = pathlib.Path('build')
+          for name in ['runtime.zip', 'editor.zip']:
+              with zipfile.ZipFile(name) as z:
+                  z.extractall(root)
+          (root / 'resources/default_app.asar').unlink(missing_ok=True)
+          (root / 'electron.exe').rename(root / 'CocoaWorlds.exe')
+          files = sorted(p.relative_to(root).as_posix() for p in root.rglob('*') if p.is_file())
+          digest = lambda b: hashlib.sha256(b).hexdigest()
+          manifest = ''.join(digest((root / p).read_bytes()) + '  ' + p + '\n' for p in files)
+          print(len(files), digest(manifest.encode()))
+          assert digest(manifest.encode()) == '4d1610162e7df6ce89574d5856f9cf864045d62d2fbd8f2239aeca6933368747'
+          with zipfile.ZipFile(os.environ['FULL'], 'w', zipfile.ZIP_DEFLATED) as z:
+              for p in files:
+                  z.write(root / p, p)
+          with zipfile.ZipFile(os.environ['FULL']) as z:
+              assert z.testzip() is None
+      - name: Upload verified full ZIP to draft
+        run: |
+          sha256sum "$FULL"
+          curl -fsS -H "Authorization: Bearer $GH_TOKEN" -H "Content-Type: application/zip" --data-binary "@$FULL" "https://uploads.github.com/repos/$REPO/releases/502800751/assets?name=$FULL" | jq -er .digest
